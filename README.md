@@ -1,298 +1,245 @@
-# 🛡️ crypt.ml — Autonomous Multi-Agent AML & CFT Platform
+<p align="center">
+  <img src="./assets/readme/hero.svg" width="100%" alt="crypt.ml: four agents score a UPI transfer and a fifth drafts the SAR. Example receipt for acct_C to acct_A, 48,000 rupees: RAW 40.0, NLP 0.0, ML 61.86, Graph 32.32, final score 43.87, REVIEW.">
+</p>
 
-[![FastAPI](https://img.shields.io/badge/FastAPI-005571?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
-[![React](https://img.shields.io/badge/React-20232A?style=for-the-badge&logo=react&logoColor=61DAFB)](https://react.dev/)
-[![SQLite](https://img.shields.io/badge/SQLite-07405E?style=for-the-badge&logo=sqlite&logoColor=white)](https://www.sqlite.org/)
-[![Vite](https://img.shields.io/badge/Vite-646CFF?style=for-the-badge&logo=vite&logoColor=white)](https://vitejs.dev/)
-[![Python](https://img.shields.io/badge/Python-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
-[![Docker](https://img.shields.io/badge/Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white)](https://www.docker.com/)
-[![Render](https://img.shields.io/badge/Render-46E3B7?style=for-the-badge&logo=render&logoColor=black)](https://render.com/)
-[![Vercel](https://img.shields.io/badge/Vercel-000000?style=for-the-badge&logo=vercel&logoColor=white)](https://vercel.com/)
+crypt.ml checks a UPI transfer for money-laundering and terror-financing signals. Four agents score it: compliance rules, the transfer note, an XGBoost model and the graph of who paid whom. An orchestrator folds those scores into one verdict, and a fifth agent drafts the Suspicious Activity Report. The backend is FastAPI on SQLite and the dashboard is React. You can run all of it on one laptop; the note check doesn't call a cloud API, only a local Ollama model.
 
-crypt.ml is a production-ready, local-first **Autonomous Multi-Agent Anti-Money Laundering (AML)** and Counter-Financing of Terrorism (CFT) platform. Built to move beyond rigid, legacy rule-based triggers, crypt.ml implements an event-driven cooperative network of specialized AI agents, real-time transaction network graphs, predictive machine learning (XGBoost + local SHAP explanation features), and interactive compliance tools inside a premium, glassmorphic dark-mode dashboard.
+## How one transfer is scored
 
-## Features
+<p align="center">
+  <img src="./assets/readme/pipeline.svg" width="100%" alt="Pipeline for acct_C to acct_A, 48,000 rupees. Tier 1: RAWAgent 40.0 and NLPAgent 0.0. Tier 2: MLAgent 61.86 and GraphAgent 32.32. Combined score 43.87 lands in REVIEW (30 to 60). SARAgent drafts the report and the run is written to SQLite.">
+</p>
 
-- **Five specialized AI agents** coordinating over an async EventBus (rules, NLP, ML, graph analysis, SAR drafting)
-- **Explainable ML risk scoring** — in-process XGBoost classifier with local SHAP contribution vectors
-- **Network graph analysis** — NetworkX-based transaction subgraphs, Louvain clustering, cycle detection for laundering topology
-- **Automated SAR drafting** — structured, legally-formatted Suspicious Activity Reports for escalated cases
-- **Full audit trail** — every decision persisted to a SQLite registry
-- **Interactive compliance dashboard** — rule sandbox, model studio, case manager, AI assistant
-- **199/199 passing backend tests**, Dockerized, one-click Render/Vercel deployment
+`OrchestratorAgent` gathers the agents in two tiers with `asyncio.gather`: rules and note first, then the model and the graph. Each agent publishes its `AgentResult` to the orchestrator over an in-process `EventBus`, tagged with the run's `correlation_id`, so one run leaves six messages: the opening broadcast and five results.
 
----
+The combined score is `0.35 × RAW + 0.30 × ML + 0.35 × Graph`. The note score doesn't get a weight of its own. It reaches the verdict as a model feature, and through the override in the last row below.
 
-## 🎨 System Showcase & Visual Preview
+| Verdict | When |
+| :--- | :--- |
+| BLOCK | RAWAgent, MLAgent or GraphAgent returns BLOCK |
+| ESCALATE | combined score of 60 or more, or RAWAgent returns ESCALATE |
+| REVIEW | combined score of 30 or more |
+| ALLOW | anything lower |
+| ESCALATE (override) | NLPAgent scores 70 or more. This check runs last, so it'll replace a BLOCK too |
 
-### High-Fidelity Management Dashboard
-![crypt.ml Dashboard Showcase](assets/ui_showcase.webp)
+### The five agents
 
----
+| Agent | What it looks at | Code |
+| :--- | :--- | :--- |
+| `RAWAgent` | Six rules from `rules/raw_rules.json`: watchlist hit (R001), more than 5 transfers in an hour (R002), ₹50,000 and ₹1,25,000 and up (R003), round thousands (R004), no UPI ID (R005), flagged words in the note (R006). The top three rule scores are summed and capped at 100. | `app/agents/raw_agent.py`, `app/services/raw_service.py` |
+| `NLPAgent` | Scores the note as 0.6 × a 10-word lexicon (`mule`, `cashout`, `untraceable`, ...) plus 0.4 × a local Ollama model, `phi3.5` by default. If Ollama isn't running, the model half is 0. | `app/agents/nlp_agent.py`, `app/services/nlp_service.py` |
+| `MLAgent` | The committed XGBoost model on four features: amount, transfers in the last hour, UPI ID present, note score. | `app/agents/ml_agent.py`, `app/services/ml_service.py` |
+| `GraphAgent` | A NetworkX graph of every transfer since startup: distance to flagged accounts (×50), eigenvector centrality (×30), TrustRank from flagged accounts (×20), and 15 more if the account's on a cycle. Accounts with `fraud` or `scam` in the ID count as flagged. | `app/agents/graph_agent.py`, `app/services/graph_service.py` |
+| `SARAgent` | Builds the SAR from the transfer and the combined decision. | `app/agents/sar_agent.py`, `app/services/agentic_aml.py` |
 
-## 🏗️ Multi-Agent Event-Driven Architecture
+## A loop of three transfers
 
-At the core of crypt.ml is a cooperative, event-driven multi-agent framework orchestrated via an asynchronous, central `EventBus`. Instead of evaluating transactions in isolation, five specialized agents coordinate in parallel to exchange findings, invoke dedicated tooling, publish analysis tokens, and reach an objective risk consensus.
+<p align="center">
+  <img src="./assets/readme/money-loop.svg" width="100%" alt="Three transfers: acct_A to acct_B 49,000 rupees, acct_B to acct_C 48,500, acct_C to acct_A 48,000. The last one closes a cycle. GraphAgent for acct_C: path to flagged 0.00, centrality 17.32, TrustRank 0.00, plus 15 for the loop, graph score 32.32.">
+</p>
 
-### Agentic Pipeline Flow
+Each transfer stays under the ₹50,000 high-value rule. The third one closes a cycle, `nx.simple_cycles` finds it, and GraphAgent adds 15 points for acct_C. You'll get these scores if you run the orchestrator on the three transfers in a fresh process, with the LLM off and no notes:
 
-```mermaid
-graph TD
-    A["Incoming Transaction Request"] --> B["Orchestrator Agent"]
-    B -- "dispatches context" --> EB["EventBus (Inter-Agent Communications)"]
+| Transfer | RAW | ML | Graph | Score | Verdict |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| acct_A → acct_B, ₹49,000 | 40.0 | 61.86 | 30.00 | 43.06 | REVIEW |
+| acct_B → acct_C, ₹48,500 | 0.0 | 61.86 | 30.00 | 29.06 | ALLOW |
+| acct_C → acct_A, ₹48,000 | 40.0 | 61.86 | 32.32 | 43.87 | REVIEW |
 
-    EB <--> RAW["RAWAgent (Structured Compliance Rules)"]
-    EB <--> NLP["NLPAgent (Narrative Semantic Scan + LLM Fallback)"]
-    EB <--> ML["MLAgent (Vectorized XGBoost & SHAP Explainer)"]
-    EB <--> Graph["GraphAgent (Network Traversal & circular cycles)"]
+The 40 RAW points come from R004. ₹49,000 and ₹48,000 are round thousands; ₹48,500 isn't, and that transfer lands at 29.06, just under REVIEW.
 
-    RAW & NLP & ML & Graph -- "publish findings / tokens" --> EB
-    EB -- "consolidates agent signals" --> B
-    B --> Decider{"Risk Consensus Engine"}
+## The model
 
-    Decider -- "BLOCK / ESCALATE (Score >= threshold)" --> SAR["SARAgent (Drafts Suspicious Activity Report)"]
-    Decider -- "ALLOW (Score < threshold)" --> Audit["SQLite Audit Registry"]
-    SAR -- "compiles structured case file" --> Audit
+`artifacts/ml_model.joblib` is an XGBoost classifier (250 trees, depth 5) trained by `scripts/train_ml.py`. Its metadata in `artifacts/ml_model_metadata.json` records:
+
+- 9,504,852 transactions, 9,873 of them labelled laundering
+- ROC-AUC 0.929 on a 20% stratified hold-out
+- a decision threshold picked for 70% recall
+
+SHAP's TreeExplainer, run on 1,000 training rows, ranks the features by mean |SHAP|: `tx_count_last_hour` 2.32, `nlp_signal` 1.85, `transaction_amount` 1.18, `has_upi` 0.00. SHAP doesn't run per transfer, though. The `contributions` MLAgent returns are fixed weightings of the inputs, not per-row SHAP values.
+
+To retrain on your own data, put a CSV in `data/` (the three accepted schemas are in [data/README.md](data/README.md)) and run:
+
+```bash
+python scripts/train_ml.py --data-path data/training_transactions.csv --target-recall 0.70
 ```
 
-### Sequence Flow of a Verification Pipeline
+## Run it locally
 
-```mermaid
-sequenceDiagram
-    autonumber
-    actor Officer as Compliance Officer / API
-    participant Orch as OrchestratorAgent
-    participant Bus as EventBus
-    participant Agents as Specialized Agents (RAW, NLP, ML, Graph)
-    participant SAR as SARAgent
-    participant DB as SQLite Store
+You'll need Python 3.11+ (the code imports `datetime.UTC`) and Node.js 20.19+ (the frontend's on Vite 8).
 
-    Officer->>Orch: Analyze Transaction Request
-    Orch->>DB: Log Ingested Transaction
-    Orch->>Bus: Dispatch Transaction Context (correlation_id)
-    par Parallel Agent Processing
-        Bus->>Agents: Notify Subscribers (eval_request)
-        Agents->>Agents: Execute Specialized Tools & Algos
-        Agents->>Bus: Publish Risk Findings Token (eval_response)
-    end
-    Bus->>Orch: Collect & Aggregate Response Tokens
-    Orch->>Orch: Run Weighted Multi-Score Risk Consensus
-    alt Risk Score Exceeds Threshold
-        Orch->>Bus: Dispatch Escalation Token
-        Bus->>SAR: Notify SARAgent (sar_request)
-        SAR->>SAR: Compile Chronological Chain-of-Evidence
-        SAR->>DB: Persist Suspicious Activity Report (SAR Case)
-        SAR->>Orch: Report Case Completed
-    else Transaction is Safe
-        Orch->>DB: Persist Audit Decision Log (ALLOW)
-    end
-    Orch->>Officer: Return Unified Risk Report
+**Backend**
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
----
+Swagger docs are at `http://127.0.0.1:8000/docs`. The server creates `data/crypt_ml.db` on first start.
 
-## 🤖 Meet the Autonomous Agents
+With a fresh server running, you can score one transfer:
 
-Every agent in the crypt.ml platform inherits from a standardized `BaseAgent` structure, equipped with a dedicated `ToolRegistry` for execution, localized `AgentMemory` for observation histories, and asynchronous pub-sub capabilities.
-
-| Agent Name | Primary Responsibility | Algorithms & Tooling | Fallback Strategy |
-| :--- | :--- | :--- | :--- |
-| **OrchestratorAgent** | Coordinates pipeline execution, handles state sync, performs weighted consensus aggregation, and decides final case escalations. | Weighted consensus matrices, correlation-tracking matrices. | Fallback to safe structural defaults if key agents encounter timeouts. |
-| **RAWAgent** | Evaluates transactions against active compliance threshold rules, checking speed frequency, sanction match, and volume. | Multi-rule matching, dynamic rule registries. | Evaluates static local default profiles in case of DB rule failures. |
-| **NLPAgent** | Analyzes transaction textual memos or narratives for money laundering indicators (e.g. structuring, smurfing, shell co). | 50+ Term multi-category financial risk lexicon. | Falls back seamlessly to Local LLM (Ollama) or regex matches. |
-| **MLAgent** | Classifies structured transactions using machine learning, explaining model predictions using Shapley additive values. | In-process XGBoost classifier + SHAP local contribution vectors. | Mockup risk model with randomized normal weight variations if models aren't trained. |
-| **GraphAgent** | Builds real-time transactional interaction subgraphs to scan for laundering network topology issues. | NetworkX graphs, Louvain modularity clustering, cycle loop traversal. | Fallback to bipartite degree metrics if subgraphs are disconnected. |
-| **SARAgent** | Automatically drafts structured, legally-compliant Suspicious Activity Reports (SAR) for flagged items. | Automated markdown templating, structural evidence compilation. | Strict generic structured summary logs. |
-
----
-
-## 💬 Sample Inter-Agent Message Payload
-
-Below is an authentic JSON event token captured from the central event registry during analysis. Notice the unique UUID `correlation_id` which acts as the thread connecting the multi-agent consensus trail:
+```bash
+curl -s -X POST http://127.0.0.1:8000/api/v1/agents/analyze \
+  -H 'content-type: application/json' \
+  -d '{"account_id": "acct_B", "upi_id": "acct_C", "transaction_amount": 48500}'
+```
 
 ```json
 {
-  "id": "7820adfb-761e-450f-a9cb-f14d89047b85",
+  "status": "success",
+  "run_id": "3caad7f9-550c-4e67-ab44-4e4315541c6a",
+  "final_score": 29.06,
+  "final_decision": "ALLOW",
+  "reasoning": "Composite transaction risk falls well within standard acceptable bounds.",
+  "timeline": ["..."],
+  "messages": ["..."],
+  "agent_results": ["..."]
+}
+```
+
+<details>
+<summary>One of the six EventBus messages from that run</summary>
+
+```json
+{
+  "id": "12e3ac27-dec6-40b7-97a0-e9f61d08daaa",
   "sender": "MLAgent",
   "receiver": "OrchestratorAgent",
   "msg_type": "response",
   "payload": {
-    "score": 82.4,
-    "confidence": 0.94,
-    "decision": "BLOCK",
-    "reasoning": "High-risk XGBoost probability detected. Top features: amount_to_income_ratio (contrib: +0.42), transaction_frequency_1h (contrib: +0.28).",
-    "evidence": [
-      {
-        "feature": "amount_to_income_ratio",
-        "value": 12.8,
-        "shap_contribution": 0.42
-      }
-    ]
+    "result": {
+      "agent_name": "MLAgent",
+      "score": 61.86,
+      "confidence": 0.92,
+      "decision": "ESCALATE",
+      "evidence": [
+        { "type": "ml_shap_contribution", "feature": "transaction_amount", "impact": 11.32 },
+        { "type": "ml_shap_contribution", "feature": "velocity_signal", "impact": 2.92 },
+        { "type": "ml_shap_contribution", "feature": "nlp_signal", "impact": 0.0 },
+        { "type": "ml_shap_contribution", "feature": "account_presence", "impact": 10.0 }
+      ],
+      "tools_used": ["predict_ml_risk"]
+    }
   },
-  "timestamp": "2026-05-22T14:15:30.402Z",
-  "correlation_id": "c880a1d4-8973-4214-9986-cd9ba233b2ea"
+  "timestamp": "2026-11-06T20:06:14.114324+00:00",
+  "correlation_id": "3caad7f9-550c-4e67-ab44-4e4315541c6a"
 }
 ```
 
----
+The code labels these `evidence` entries `ml_shap_contribution`, but they're the fixed weightings described under [The model](#the-model).
 
-## 🎨 Premium Glassmorphic Design System
+</details>
 
-The crypt.ml frontend is designed to deliver a modern, premium experience. Operating strictly on **Vanilla CSS** and customized **HSL variable design tokens**, it provides:
+**Local LLM (optional)**
 
-* **Sleek HSL Palettes**: Elegant deep space shades matched with neon warnings (`--warning: 38 92% 50%`) and toxic reds (`--danger: 0 84% 60%`).
-* **Glassmorphic Backdrops**: Dense background-blurs (`backdrop-filter: blur(16px)`), thin translucent borders, and ambient box shadows to deliver three-dimensional depth.
-* **Micro-Animations**: Hover-triggered translations, pulsing active states, and transition timelines matching Framer Motion's cubic-bezier physics.
-* **Highly Modular Architecture**: Separated cleanly into pages (`Overview.jsx`, `AgentDashboard.jsx`, `CaseManager.jsx`, `RuleSandbox.jsx`, `ModelStudio.jsx`, `AIAssistant.jsx`) and re-usable layout frames.
+The note check calls Ollama at `http://localhost:11434` unless you've turned it off. `python scripts/setup_local_llm.py` checks that Ollama's up and pulls `phi3.5`. You can change three variables:
 
----
+| Variable | Default |
+| :--- | :--- |
+| `CRYPT_ML_LLM_ENABLED` | on; set `false` to use the lexicon only |
+| `CRYPT_ML_LLM_ENDPOINT` | `http://localhost:11434/api/generate` |
+| `CRYPT_ML_LLM_MODEL` | `phi3.5` |
 
-## ⚡ Core API Reference
-
-The FastAPI service exposes fully validated Pydantic endpoints. When `CRYPT_ML_REQUIRE_API_KEY=true` is set, calls require authentication via the `x-api-key` header.
-
-| Category | HTTP Method | Route | Description | Auth Required |
-| :--- | :--- | :--- | :--- | :--- |
-| **System** | `GET` | `/api/v1/health` | Verifies core database and system status. | No |
-| **Agents** | `POST` | `/api/v1/agents/analyze` | Initiates the event-driven multi-agent consensus pipeline. | Optional |
-| **Agents** | `GET` | `/api/v1/agents/decisions` | Retrieves audited historical decisions and consensus stats. | Optional |
-| **Agents** | `GET` | `/api/v1/agents/cases` | Lists cases escalated to SAR reports for manual review. | Optional |
-| **ML Engine** | `GET` | `/api/v1/ml/info` | Returns metrics of active model states and global SHAP weights. | Optional |
-| **ML Engine** | `POST` | `/api/v1/generate-data/save` | Generates a new CSV data batch and registers it to disk. | Optional |
-| **Rules Engine**| `GET` | `/api/v1/session-rules` | Retrieves active rule profiles currently evaluated by RAWAgent. | Optional |
-| **Rules Engine**| `POST` | `/api/v1/session-rules` | Injects new active threshold rules directly into current session. | Optional |
-
----
-
-## 💻 Local Onboarding & Setup
-
-Follow these steps to configure your local development environment:
-
-### Prerequisites
-Make sure you have installed **Python 3.10+** and **Node.js 18+**.
-
-### 1. Backend FastAPI Server Setup
-1. **Initialize and Activate Virtual Environment**:
-   ```bash
-   # Windows:
-   python -m venv .venv
-   .venv\Scripts\activate
-
-   # Linux/macOS:
-   python3 -m venv .venv
-   source .venv/bin/activate
-   ```
-
-2. **Install Core Requirements**:
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-3. **Launch the FastAPI Server**:
-   ```bash
-   python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
-   ```
-   * *Interactive Swagger Documentation is served at:* `http://127.0.0.1:8000/docs`
-   * *The database file is created dynamically at:* `data/crypt_ml.db`
-
-### 2. Frontend React Client Setup
-1. **Navigate to the frontend directory**:
-   ```bash
-   cd frontend
-   ```
-
-2. **Install Node Packages**:
-   ```bash
-   npm install
-   ```
-
-3. **Launch Vite Development Server**:
-   ```bash
-   npm run dev
-   ```
-   * *Open your browser and navigate to:* `http://localhost:5173/`
-
----
-
-## 🧪 Comprehensive Verification & QA
-
-Keep code quality and system performance hardened using our standard checks:
+**Dashboard**
 
 ```bash
-# Execute the complete backend test suite (199/199 green tests passing)
-.venv\Scripts\python.exe -m pytest
-
-# Run automated lint formatting checks
-.venv\Scripts\python.exe -m flake8 app/ tests/
-
-# Verify the frontend production-ready Vite compiler
 cd frontend
-npm run build
+npm install
+npm run dev                        # http://localhost:5173
 ```
 
----
+It talks to `http://127.0.0.1:8000` unless you set `VITE_API_BASE_URL`, and sends `VITE_API_KEY` as `x-api-key` if you've set one. Its pages are Overview, Agent Dashboard, Configuration, Compliance Rules, AI AML Assistant and Model Studio.
 
-## 🐳 Docker Containerization
+## API
 
-To package the entire backend system into a production-ready image, use the standard multi-stage Docker builder:
+Every route except `/api/v1/health` checks the `x-api-key` header when `CRYPT_ML_REQUIRE_API_KEY=true`. The key comes from `crypt.ml_API_KEY`. Bash's `export` won't accept the dot in that name, so pass it with `env`:
 
 ```bash
-# Build the image locally
-docker build -t crypt.ml-backend .
-
-# Run the container mapping FastAPI port 8000
-docker run -d -p 8000:8000 -v $(pwd)/data:/app/data crypt.ml-backend
+env CRYPT_ML_REQUIRE_API_KEY=true 'crypt.ml_API_KEY=change-me' \
+  python -m uvicorn app.main:app --port 8000
 ```
 
----
+| Method | Route | What it does |
+| :--- | :--- | :--- |
+| `GET` | `/api/v1/health` | Liveness check |
+| `POST` | `/api/v1/agents/analyze` | Run the five agents on one transfer |
+| `GET` | `/api/v1/agents/decisions` | Past runs with every agent's result |
+| `GET` | `/api/v1/agents/run/{run_id}` | One run |
+| `GET` | `/api/v1/agents/timeline/{run_id}` | Stage timings for one run |
+| `GET` | `/api/v1/agents/cases` | Filed cases |
+| `POST` | `/api/v1/agents/cases/{case_id}/status` | Change a case's status |
+| `POST` | `/api/v1/scam-exposure` | One-call RAW, ML and graph score without the agents; accepts the note and 1 h velocity |
+| `POST` | `/api/v1/feedback` | Analyst outcome that re-weights RAW, ML and graph for `/scam-exposure` |
+| `GET` | `/api/v1/weights` | Current weights for `/scam-exposure` |
+| `POST` | `/api/v1/ml/predict` | Model score for one transfer |
+| `GET` | `/api/v1/ml/info` | Model metadata and SHAP summary |
+| `POST` | `/api/v1/ml/train`, `/api/v1/ml/train-inline` | Retrain from a CSV path on the server, or from CSV text in the request |
+| `POST` | `/api/v1/nlp/analyze` | Note score on its own |
+| `POST` | `/api/v1/llm/chat` | Assistant chat through the local LLM |
+| `GET` | `/api/v1/llm/status` | Whether Ollama answers |
+| `GET`, `DELETE` | `/api/v1/llm/chat-history` | Read or clear the assistant history |
+| `GET`, `POST`, `DELETE` | `/api/v1/session-rules` | Plain-language rules added to the LLM prompts for this session |
+| `GET` | `/api/v1/generate-data/schemas` | Schemas the synthetic data generator supports |
+| `POST` | `/api/v1/generate-data`, `/api/v1/generate-data/save` | Generate a synthetic CSV, or generate and register it |
+| `GET` | `/api/v1/datasets` | Registered datasets |
+| `GET` | `/api/v1/datasets/{dataset_id}/summary`, `/transactions`, `/analytics` | Look inside one dataset |
 
-## 🚀 One-Click Cloud Deployments
+## Tests
 
-crypt.ml is configured for effortless cloud hosting with persistent storage and optimized SPA routing.
+```bash
+python -c "from app.core.database import init_db; init_db()"
+python -m pytest
+```
 
-### Backend (Render Cloud Platform)
-crypt.ml has a ready-made `render.yaml` Blueprint definition:
-1. Navigate to your **Render Dashboard** and select **New → Blueprint**.
-2. Connect your cloned GitHub repository.
-3. Render automatically maps:
-   * A **Python FastAPI Web Service** built via `Dockerfile`.
-   * A **1 GB Persistent Disk Volume** mounted at `/app/data` ensuring your `crypt_ml.db` remains safe across dyno restarts.
-4. Click **Deploy**.
+There are 199 tests, and they all pass once there's a `data/crypt_ml.db`. On a fresh clone without it, the two tests in `tests/test_scam_exposure_api.py` fail with `no such table: cases`. That's why the first line creates the database; starting the server once does the same.
 
-### Frontend (Vercel Global Edge)
-crypt.ml has pre-configured Vercel configurations (`vercel.json`) to redirect routes to `index.html` for clean React Router SPA pathing:
-1. Navigate to **Vercel Console** and import the repository.
-2. Select the `frontend` folder as the root directory.
-3. Under **Environment Variables**, add:
-   * **Key**: `VITE_API_BASE_URL`
-   * **Value**: Your Render Backend Service URL (e.g. `https://crypt.ml-backend.onrender.com`).
-4. Click **Deploy**.
+```bash
+pip install flake8 && python -m flake8 app/ tests/     # flake8 is not in requirements.txt
+cd frontend && npm run lint && npm run build
+```
 
----
+## Deploy
 
-## Project Structure
+**Docker**
+
+```bash
+docker build -t crypt.ml-backend .
+docker run -d -p 8000:8000 -v "$(pwd)/data:/app/data" crypt.ml-backend
+```
+
+**Render.** `render.yaml` describes one Docker web service, `crypt.ml-backend`, on the free plan in Oregon. In the Render dashboard, pick New, then Blueprint, and connect the repository. The blueprint doesn't define a disk, so the SQLite file starts empty after every restart.
+
+**Vercel.** Import the repository, set the root directory to `frontend`, and add `VITE_API_BASE_URL` with your backend URL. `frontend/vercel.json` rewrites every path to `index.html` so React Router can take over.
+
+## Known gaps
+
+The old README called this production-ready. It isn't yet. These are the things you'll hit first:
+
+- `POST /api/v1/agents/analyze` returns HTTP 500 for every REVIEW, ESCALATE or BLOCK verdict. The orchestrator files the case with `combined_risk_score` and `final_decision`, but `database.insert_case` reads `risk_score` and `decision`. The run and its agent decisions are saved before the error, so you'll still find them in `/api/v1/agents/decisions`. We read the REVIEW scores above from the orchestrator with the case insert stubbed out.
+- The endpoint's `narrative` field never reaches NLPAgent, which reads `transaction_note`, and there's no `tx_count_last_hour` field, so the agents always see no note and a velocity of 1. `/api/v1/scam-exposure` does take both.
+- The transfer graph lives in memory, so it's empty again after every restart.
+- `render.yaml` sets `CORS_ORIGINS` and `REQUIRE_API_KEY`, which the app doesn't read (it reads `crypt.ml_CORS_ORIGINS` and `CRYPT_ML_REQUIRE_API_KEY`), so changing them in your Render service does nothing. CORS defaults to `*` and the API key to off.
+- There's no CI. The tests only run when someone runs them.
+
+## Project structure
 
 ```
 app/
-├── main.py                 # FastAPI entrypoint
-├── agents/                 # BaseAgent framework + 6 specialized agents
-│   ├── framework.py
-│   ├── orchestrator_agent.py
-│   ├── raw_agent.py
-│   ├── nlp_agent.py
-│   ├── ml_agent.py
-│   ├── graph_agent.py
-│   └── sar_agent.py
-├── api/                     # FastAPI routers
-├── core/                    # config, database, sharing config
-├── schemas/                 # Pydantic models
-└── services/                 # agentic pipeline, ML/NLP/graph services, risk aggregation
-
-frontend/
-└── src/                      # React + Vite dashboard (Overview, AgentDashboard, CaseManager, RuleSandbox, ModelStudio, AIAssistant)
-
-artifacts/                    # trained ML model, SHAP summary, metadata
-data/                          # SQLite DB, datasets, chat history, session rules
+├── main.py              FastAPI entrypoint
+├── agents/              BaseAgent, EventBus, ToolRegistry + the orchestrator and five agents
+├── api/v1/routes/       agents, scam exposure, ML/NLP/LLM, session rules, data generator, datasets
+├── core/                config, SQLite access, CORS and API key settings
+├── schemas/             Pydantic models
+└── services/            rule engine, NLP, ML, graph, SAR builder, weights
+frontend/src/            React + Vite dashboard (pages/, api/, components/layout/)
+rules/raw_rules.json     the six RAWAgent rules
+artifacts/               trained model, metadata, SHAP summary
+scripts/                 training, local LLM setup, demo runner
+data/                    SQLite DB, datasets, chat history, session rules
+tests/                   pytest suite
 ```
 
 ## Contributing
